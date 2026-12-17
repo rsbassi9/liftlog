@@ -17,7 +17,17 @@ const LEGACY_PROFILE_CLAIMS = {};
 
 // ═══ ANTHROPIC API (bring your own key) ═══
 // The key is stored only in this browser's localStorage and sent only to api.anthropic.com.
-const AI_MODEL = 'claude-sonnet-4-20250514';
+const AI_MODEL_OPTIONS = ['claude-sonnet-4-5','claude-opus-4-5','claude-haiku-4-5'];
+const AI_DEFAULT_MODEL = AI_MODEL_OPTIONS[0];
+// Selected model: a non-empty custom model ID overrides the dropdown choice.
+function getAIModelChoice(){const m=DB.get('ai_model',AI_DEFAULT_MODEL);return AI_MODEL_OPTIONS.includes(m)?m:AI_DEFAULT_MODEL;}
+function getAIModelCustom(){return String(DB.get('ai_model_custom','')||'').trim();}
+function getAIModel(){return getAIModelCustom()||getAIModelChoice();}
+function setAIModel(choice,custom){
+  DB.set('ai_model',AI_MODEL_OPTIONS.includes(choice)?choice:AI_DEFAULT_MODEL);
+  custom=String(custom||'').trim();
+  if(custom)DB.set('ai_model_custom',custom);else DB.del('ai_model_custom');
+}
 const AI_NO_KEY_MSG = 'AI features need your own Anthropic API key. Tap your account chip next to the LiftLog logo and paste your key under “Anthropic API key”.';
 function getAnthropicKey(){return String(DB.get('anthropic_api_key','')||'').trim();}
 function setAnthropicKey(k){
@@ -35,7 +45,7 @@ async function callClaude(prompt,maxTokens){
       'anthropic-version':'2023-06-01',
       'anthropic-dangerous-direct-browser-access':'true'
     },
-    body:JSON.stringify({model:AI_MODEL,max_tokens:maxTokens,messages:[{role:'user',content:prompt}]})
+    body:JSON.stringify({model:getAIModel(),max_tokens:maxTokens,messages:[{role:'user',content:prompt}]})
   });
   const data=await res.json().catch(()=>null);
   if(!res.ok){
@@ -4604,12 +4614,59 @@ function openAccountModal(){
           <button class="btn btn-sm flex-1" onclick="setAnthropicKey('');document.getElementById('anthropic-key-input').value='';coachDebriefError='';this.textContent='Cleared';render()">Clear key</button>
         </div>
       </div>
+      <div class="input-group" style="margin-bottom:12px">
+        <label for="ai-model-select">Claude model</label>
+        <select id="ai-model-select">${AI_MODEL_OPTIONS.map(m=>`<option value="${esc(m)}"${m===getAIModelChoice()?' selected':''}>${esc(m)}${m===AI_DEFAULT_MODEL?' (default)':''}</option>`).join('')}</select>
+        <input type="text" id="ai-model-custom" autocomplete="off" spellcheck="false" placeholder="Custom model ID (optional)" value="${esc(getAIModelCustom())}">
+        <div style="font-size:11px;color:var(--text3)">A custom model ID, if filled in, overrides the dropdown.</div>
+        <button class="btn btn-sm" style="margin-top:4px" onclick="setAIModel(document.getElementById('ai-model-select').value,document.getElementById('ai-model-custom').value);this.textContent='Saved'">Save model</button>
+      </div>
+      <div class="input-group" style="margin-bottom:12px">
+        <label>Your data</label>
+        <button class="btn btn-sm" onclick="exportMyData()">Download my data</button>
+        <div style="font-size:11px;color:var(--text3)">Downloads this profile's saved data (workouts, templates, custom exercises, splits, settings, progress photos, cached AI output) as JSON. Your API key is not included.</div>
+      </div>
       <div class="flex gap-8">
         <button class="btn flex-1" onclick="closeModalAnim('account-modal')">Close</button>
         <button class="btn btn-danger flex-1" onclick="signOut()">Log out</button>
       </div>
     </div>
   </div>`;
+}
+
+// ═══ DATA EXPORT (current profile only) ═══
+// Per-profile keys are stored as ll_<name>_<profile>. Browser-wide keys
+// (anthropic_api_key, auth_session, ai_model*) are never included.
+const EXPORT_PROFILE_KEYS = ['workouts','templates','custom_exercises','unit','split','split_library','coach_feed_open','ob_seen','photos'];
+const EXPORT_PROFILE_PREFIXES = ['ai_pr_insight','debrief'];
+function collectProfileData(profile){
+  const data={};
+  EXPORT_PROFILE_KEYS.forEach(name=>{
+    const k='ll_'+name+'_'+profile;
+    const raw=localStorage.getItem(k);
+    if(raw!==null){try{data[k]=JSON.parse(raw);}catch{data[k]=raw;}}
+  });
+  for(let i=0;i<localStorage.length;i++){
+    const k=localStorage.key(i);
+    if(!k||k==='ll_anthropic_api_key')continue;
+    if(EXPORT_PROFILE_PREFIXES.some(p=>k.startsWith('ll_'+p+'_'+profile+'_'))){
+      const raw=localStorage.getItem(k);
+      try{data[k]=JSON.parse(raw);}catch{data[k]=raw;}
+    }
+  }
+  return data;
+}
+function exportMyData(){
+  if(!currentUser)return;
+  const date=new Date().toISOString().slice(0,10);
+  const payload={app:'LiftLog',exportedAt:new Date().toISOString(),profile:currentUser,data:collectProfileData(currentUser)};
+  const blob=new Blob([JSON.stringify(payload,null,2)],{type:'application/json'});
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement('a');
+  a.href=url;
+  a.download=`liftlog-export-${String(currentUser).replace(/[^a-zA-Z0-9_-]/g,'_')}-${date}.json`;
+  document.body.appendChild(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 
 function signOut(){
