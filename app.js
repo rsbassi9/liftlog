@@ -4625,6 +4625,10 @@ function openAccountModal(){
         <label>Your data</label>
         <button class="btn btn-sm" onclick="exportMyData()">Download my data</button>
         <div style="font-size:11px;color:var(--text3)">Downloads this profile's saved data (workouts, templates, custom exercises, splits, settings, progress photos, cached AI output) as JSON. Your API key is not included.</div>
+        <input type="file" id="import-data-input" accept="application/json,.json" style="display:none" onchange="handleImportFile(this)">
+        <button class="btn btn-sm" style="margin-top:4px" onclick="document.getElementById('import-data-input').click()">Import data</button>
+        <div style="font-size:11px;color:var(--text3)">Restores a LiftLog export file into this profile, replacing its current data. You'll be asked to confirm first. API keys in the file are never imported.</div>
+        <div id="import-data-status" style="font-size:12px;margin-top:4px" role="status"></div>
       </div>
       <div class="flex gap-8">
         <button class="btn flex-1" onclick="closeModalAnim('account-modal')">Close</button>
@@ -4667,6 +4671,104 @@ function exportMyData(){
   a.download=`liftlog-export-${String(currentUser).replace(/[^a-zA-Z0-9_-]/g,'_')}-${date}.json`;
   document.body.appendChild(a);a.click();a.remove();
   setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+
+// ═══ DATA IMPORT (into the current profile) ═══
+// Accepts the file written by exportMyData: {app, exportedAt, profile, data}.
+// Keys are remapped from the file's profile to the signed-in profile so the
+// data shows up here. Only known per-profile keys are imported; anything else
+// (API key, auth session, model settings, other profiles) is skipped.
+const IMPORT_FORBIDDEN_KEY = /api_?key|auth_session|ai_model/i;
+function setImportStatus(msg,isError){
+  const el=document.getElementById('import-data-status');
+  if(!el)return;
+  el.textContent=msg||'';
+  el.style.color=isError?'var(--red, #e5484d)':'var(--text2)';
+}
+// Map an exported key (written for fromProfile) to the same key for toProfile.
+// Returns null for keys that aren't per-profile LiftLog data.
+function remapImportKey(k,fromProfile,toProfile){
+  if(typeof k!=='string'||IMPORT_FORBIDDEN_KEY.test(k))return null;
+  for(const name of EXPORT_PROFILE_KEYS){
+    if(k==='ll_'+name+'_'+fromProfile)return 'll_'+name+'_'+toProfile;
+  }
+  for(const p of EXPORT_PROFILE_PREFIXES){
+    const pre='ll_'+p+'_'+fromProfile+'_';
+    if(k.startsWith(pre)&&k.length>pre.length)return 'll_'+p+'_'+toProfile+'_'+k.slice(pre.length);
+  }
+  return null;
+}
+// Returns {error} or {entries:[[targetKey,value],...], skipped}.
+function parseImportPayload(text,toProfile){
+  let obj;
+  try{obj=JSON.parse(text);}
+  catch{return {error:'That file isn\'t valid JSON. Choose a LiftLog export (.json) downloaded with “Download my data”.'};}
+  const isObj=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
+  if(!isObj(obj)||obj.app!=='LiftLog'||!isObj(obj.data)||typeof obj.profile!=='string'||!obj.profile){
+    return {error:'That file isn\'t a LiftLog export. Choose a file downloaded with “Download my data”.'};
+  }
+  const entries=[];let skipped=0;
+  for(const [k,v] of Object.entries(obj.data)){
+    const target=remapImportKey(k,obj.profile,toProfile);
+    if(!target){skipped++;continue;}
+    entries.push([target,v]);
+  }
+  const typeOk=(suffix,check)=>entries.every(([k,v])=>k!=='ll_'+suffix+'_'+toProfile||check(v));
+  if(!typeOk('workouts',Array.isArray)||!typeOk('templates',Array.isArray)||!typeOk('photos',Array.isArray)||!typeOk('custom_exercises',isObj)){
+    return {error:'This LiftLog export looks damaged (workouts, templates, photos or custom exercises are in the wrong format). Nothing was imported.'};
+  }
+  if(!entries.length)return {error:'This LiftLog export doesn\'t contain any profile data to import.'};
+  return {profile:obj.profile,exportedAt:obj.exportedAt,entries,skipped};
+}
+function handleImportFile(input){
+  const file=input.files&&input.files[0];
+  input.value=''; // allow re-selecting the same file
+  if(!file||!currentUser)return;
+  setImportStatus('');
+  if(activeWorkout||editingWorkout){
+    setImportStatus('Finish or discard the workout you\'re logging/editing before importing.',true);
+    return;
+  }
+  const reader=new FileReader();
+  reader.onerror=()=>setImportStatus('Couldn\'t read that file. Try again.',true);
+  reader.onload=()=>{
+    const res=parseImportPayload(String(reader.result||''),currentUser);
+    if(res.error){setImportStatus(res.error,true);return;}
+    const d=new Date(res.exportedAt);
+    const when=isNaN(d)?'an unknown date':d.toLocaleString();
+    showConfirm(
+      'Replace this profile\'s data?',
+      `File: profile <strong>${esc(res.profile)}</strong>, exported ${esc(when)}.<br>This replaces all workouts, templates, custom exercises, splits, settings, photos and cached AI output for the profile you're signed in to (${esc(currentUser)}). This can't be undone. Download your current data first if you want to keep it.`,
+      'Import',
+      'btn-danger',
+      ()=>applyImport(res)
+    );
+  };
+  reader.readAsText(file);
+}
+function applyImport(res){
+  const profile=currentUser;
+  if(!profile)return;
+  // Snapshot current profile data so a failed write (e.g. storage full) can be rolled back.
+  const backup=collectProfileData(profile);
+  const clearProfile=()=>Object.keys(collectProfileData(profile)).forEach(k=>localStorage.removeItem(k));
+  let error='';
+  try{
+    clearProfile();
+    res.entries.forEach(([k,v])=>localStorage.setItem(k,JSON.stringify(v)));
+  }catch(e){
+    error=(e&&e.name==='QuotaExceededError')
+      ?'Import failed: not enough browser storage for this file (progress photos take a lot of space). Your previous data was restored.'
+      :'Import failed while saving. Your previous data was restored.';
+    try{clearProfile();Object.entries(backup).forEach(([k,v])=>localStorage.setItem(k,JSON.stringify(v)));}catch{}
+  }
+  // Reload in-memory state from storage and redraw.
+  coachDebriefError='';
+  loadUserData();
+  render();
+  openAccountModal();
+  if(error)setImportStatus(error,true);
+  else setImportStatus(`Imported ${res.entries.length} item${res.entries.length===1?'':'s'} from ${res.profile}'s export.`+(res.skipped?` Skipped ${res.skipped} unrecognised or browser-wide key${res.skipped===1?'':'s'}.`:''),false);
 }
 
 function signOut(){
