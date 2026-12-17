@@ -9,14 +9,50 @@ const DB = {
 // Example: const GOOGLE_CLIENT_ID = '1234567890-abc.apps.googleusercontent.com';
 const GOOGLE_CLIENT_ID = '617578695179-ik30t6en9te1co8oddhm4sg3svq0ss8p.apps.googleusercontent.com';
 
-// Google accounts that should claim the original local profiles.
-// Add Harman's Google email here when you have it, for example:
-// 'harman.email@gmail.com':'Ham',
-const LEGACY_PROFILE_CLAIMS = {
-  'rajvir.bassi95@gmail.com':'Bassi',
-  'janarrolland@gmail.com':'Jana',
-  'harman.bassi@hotmail.com':'Ham'
-};
+// Optional: map Google account emails (lowercase) to the original local
+// profile keys (e.g. 'Bassi', 'Jana', 'Ham') so those accounts reuse that data.
+// Intentionally empty in the public repo — add entries locally if needed, e.g.
+// 'someone@example.com':'Bassi',
+const LEGACY_PROFILE_CLAIMS = {};
+
+// ═══ ANTHROPIC API (bring your own key) ═══
+// The key is stored only in this browser's localStorage and sent only to api.anthropic.com.
+const AI_MODEL = 'claude-sonnet-4-20250514';
+const AI_NO_KEY_MSG = 'AI features need your own Anthropic API key. Tap your account chip next to the LiftLog logo and paste your key under “Anthropic API key”.';
+function getAnthropicKey(){return String(DB.get('anthropic_api_key','')||'').trim();}
+function setAnthropicKey(k){
+  k=String(k||'').trim();
+  if(k)DB.set('anthropic_api_key',k);else DB.del('anthropic_api_key');
+}
+async function callClaude(prompt,maxTokens){
+  const key=getAnthropicKey();
+  if(!key){const err=new Error(AI_NO_KEY_MSG);err.code='no_key';throw err;}
+  const res=await fetch('https://api.anthropic.com/v1/messages',{
+    method:'POST',
+    headers:{
+      'Content-Type':'application/json',
+      'x-api-key':key,
+      'anthropic-version':'2023-06-01',
+      'anthropic-dangerous-direct-browser-access':'true'
+    },
+    body:JSON.stringify({model:AI_MODEL,max_tokens:maxTokens,messages:[{role:'user',content:prompt}]})
+  });
+  const data=await res.json().catch(()=>null);
+  if(!res.ok){
+    const apiMsg=data&&data.error&&data.error.message;
+    const err=new Error(res.status===401
+      ?'Your Anthropic API key was rejected. Check it in Account → Anthropic API key.'
+      :('AI request failed'+(apiMsg?': '+apiMsg:' ('+res.status+')')));
+    err.code=res.status===401?'bad_key':'api';
+    throw err;
+  }
+  const text=data&&data.content&&data.content[0]&&data.content[0].text;
+  if(!text)throw new Error('AI returned an empty response.');
+  return text;
+}
+function aiErrorMessage(e,fallback){
+  return (e&&(e.code==='no_key'||e.code==='bad_key'||e.code==='api'))?e.message:fallback;
+}
 
 // ═══ SEED DATA ═══
 const USERS_META = {
@@ -49,6 +85,7 @@ let selectedExBrief = null;
 let openExStats = null;
 let openExBlockStats = new Set(); // ei indices with stats panel open in log
 let coachDebriefLoading = false;
+let coachDebriefError = '';
 let splitAnswers = {};
 let splitStep = 0;
 let splitDraft = null;
@@ -1939,18 +1976,7 @@ Return ONLY valid JSON (no markdown, no preamble) in this exact structure:
 Make the plan specific to their goal and history. Use exercises appropriate to their equipment. Progress intensity week over week.`;
 
   try {
-    const res = await fetch('https://api.anthropic.com/v1/messages', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: 'claude-sonnet-4-20250514',
-        max_tokens: 2500,
-        messages: [{ role: 'user', content: prompt }]
-      })
-    });
-    const data = await res.json();
-    const raw = data.content && data.content[0] && data.content[0].text;
-    if(!raw) throw new Error('No response');
+    const raw = await callClaude(prompt, 2500);
     const plan = JSON.parse(raw.replace(/```json|```/g,'').trim());
     renderSplitPlan(plan);
   } catch(e) {
@@ -1958,10 +1984,12 @@ Make the plan specific to their goal and history. Use exercises appropriate to t
     if(modal) modal.querySelector('.modal').innerHTML = `
       <div class="modal-handle"></div>
       <div class="modal-title">Plan builder</div>
-      <div style="color:var(--red);font-size:13px;margin-bottom:16px">Could not generate plan. Please try again.</div>
+      <div style="color:var(--red);font-size:13px;margin-bottom:16px">${esc(aiErrorMessage(e,'Could not generate plan. Please try again.'))}</div>
       <div class="flex gap-8">
         <button class="btn flex-1" onclick="closeModalAnim('split-modal')">Close</button>
-        <button class="btn btn-primary flex-1" onclick="fetchSplitPlan()">Retry</button>
+        ${e&&e.code==='no_key'
+          ?`<button class="btn btn-primary flex-1" onclick="openAccountModal()">Add API key</button>`
+          :`<button class="btn btn-primary flex-1" onclick="fetchSplitPlan()">Retry</button>`}
       </div>`;
   }
 }
@@ -3410,17 +3438,7 @@ async function fetchPrAiInsight(exName){
   const prompt=`You are a strength coach. Here are ${currentUser}'s personal records for "${exName}":\n${lines.join('\n')}\n\nIn 2-3 sentences: comment on their strength across rep ranges, note anything interesting about the RPE ratings, and give one specific actionable coaching tip. Be direct and data-driven. No fluff.`;
 
   try {
-    const res=await fetch('https://api.anthropic.com/v1/messages',{
-      method:'POST',
-      headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({
-        model:'claude-sonnet-4-20250514',
-        max_tokens:200,
-        messages:[{role:'user',content:prompt}]
-      })
-    });
-    const data=await res.json();
-    const text=data.content&&data.content[0]&&data.content[0].text;
+    const text=await callClaude(prompt,200);
     if(text){
       // Bold any numbers or exercise names
       const formatted=text.replace(/\b(\d+\.?\d*\s*(kg|lbs|reps?|sets?))/gi,'<strong>$1</strong>');
@@ -3432,7 +3450,7 @@ async function fetchPrAiInsight(exName){
   } catch(e){
     prAiLoading=false;
     const b2=document.getElementById('ai-insight-box');
-    if(b2)b2.innerHTML=`<div class="ai-insight" style="color:var(--red)">Could not load AI insight.</div>`;
+    if(b2)b2.innerHTML=`<div class="ai-insight" style="color:var(--red)">${esc(aiErrorMessage(e,'Could not load AI insight.'))}</div>`;
   }
 }
 
@@ -3625,12 +3643,14 @@ function renderWeeklyDebrief(){
   return `<div class="coach-panel">
     <div class="coach-panel-title">✦ Weekly coaching brief</div>
     <div class="coach-line" style="color:var(--text3);font-size:12px">AI-powered summary of your week, progress patterns, and what to focus on next.</div>
+    ${coachDebriefError?`<div class="coach-line" style="color:var(--red);font-size:12px">${esc(coachDebriefError)}</div>`:''}
     <button class="btn btn-sm mt-8" style="background:var(--accent-bg);border-color:var(--accent);color:var(--accent2)" onclick="fetchWeeklyDebrief()">Generate brief</button>
   </div>`;
 }
 
 async function fetchWeeklyDebrief(){
   coachDebriefLoading = true;
+  coachDebriefError = '';
   render();
   const thisWeek = getThisWeekWorkouts();
   const vol = getMuscleVolumeLast4Weeks();
@@ -3661,21 +3681,14 @@ Next recommended session: ${next?next.sessionLabel:'Rest day'}
 Write a 3-4 sentence coaching debrief covering: (1) what they did well this week, (2) one specific pattern you notice in their data, (3) one concrete priority for next week. Be a real coach, not a chatbot. Use their actual exercise names.`;
 
   try {
-    const res = await fetch('https://api.anthropic.com/v1/messages', {
-      method:'POST',
-      headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({
-        model:'claude-sonnet-4-20250514',
-        max_tokens:300,
-        messages:[{role:'user',content:prompt}]
-      })
-    });
-    const data = await res.json();
-    const text = data.content&&data.content[0]&&data.content[0].text;
+    const text = await callClaude(prompt, 300);
     if(text){
       DB.set(getDebriefCacheKey(), text);
     }
-  } catch(e){ console.error('Debrief error',e); }
+  } catch(e){
+    console.error('Debrief error',e);
+    coachDebriefError = aiErrorMessage(e, 'Could not generate your weekly brief. Please try again.');
+  }
   coachDebriefLoading = false;
   render();
 }
@@ -4475,7 +4488,9 @@ function normalizedEmail(email){
 }
 
 function claimedLegacyProfile(email){
-  return LEGACY_PROFILE_CLAIMS[normalizedEmail(email)]||null;
+  const key=normalizedEmail(email);
+  if(!key||typeof LEGACY_PROFILE_CLAIMS!=='object'||!LEGACY_PROFILE_CLAIMS)return null;
+  return Object.prototype.hasOwnProperty.call(LEGACY_PROFILE_CLAIMS,key)?LEGACY_PROFILE_CLAIMS[key]:null;
 }
 
 function authUserKey(profile){
@@ -4580,6 +4595,15 @@ function openAccountModal(){
         </div>
       </div>
       <div class="auth-privacy-note">Your workouts are saved under this account on this device. Logging out keeps the saved data here, but hides it until this account signs in again.</div>
+      <div class="input-group" style="margin-bottom:12px">
+        <label for="anthropic-key-input">Anthropic API key (for AI features)</label>
+        <input type="password" id="anthropic-key-input" autocomplete="off" spellcheck="false" placeholder="sk-ant-…" value="${esc(getAnthropicKey())}">
+        <div style="font-size:11px;color:var(--text3)">Stored only in this browser's localStorage and sent only to api.anthropic.com. Usage is billed to your Anthropic account. Leave blank to remove.</div>
+        <div class="flex gap-8" style="margin-top:4px">
+          <button class="btn btn-sm flex-1" onclick="setAnthropicKey(document.getElementById('anthropic-key-input').value);coachDebriefError='';this.textContent='Saved';render()">Save key</button>
+          <button class="btn btn-sm flex-1" onclick="setAnthropicKey('');document.getElementById('anthropic-key-input').value='';coachDebriefError='';this.textContent='Cleared';render()">Clear key</button>
+        </div>
+      </div>
       <div class="flex gap-8">
         <button class="btn flex-1" onclick="closeModalAnim('account-modal')">Close</button>
         <button class="btn btn-danger flex-1" onclick="signOut()">Log out</button>
