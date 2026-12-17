@@ -32,17 +32,19 @@ LiftLog is a workout tracker that runs entirely in the browser. You log strength
 
 ## How the AI coaching works
 
-The browser builds a prompt from your logged data and sends it with `fetch` straight to `https://api.anthropic.com/v1/messages` using model `claude-sonnet-4-20250514`. There is no server in between. Responses are cached in localStorage: the weekly debrief per user per week, and PR insights per user per exercise.
+The AI features use your own Anthropic API key (bring your own key). To set it, tap the account chip next to the LiftLog logo, paste your key into **Anthropic API key**, and press **Save key**. You can get a key from the [Anthropic Console](https://console.anthropic.com/); usage is billed to your Anthropic account.
 
-**The requests have no API key.** They set only `Content-Type`. They do not set `x-api-key`, `anthropic-version` or the browser-access header, and the app has no setting where you can enter a key. The app was first built and run inside Claude.ai, which handled authentication for these calls. Opened as a standalone page, the AI features will fail. The rest of the app works without them.
+The browser builds a prompt from your logged data and sends it with `fetch` straight to `https://api.anthropic.com/v1/messages` using model `claude-sonnet-4-20250514`. There is no server in between. Each request sends the `x-api-key`, `anthropic-version: 2023-06-01` and `anthropic-dangerous-direct-browser-access: true` headers. Responses are cached in localStorage: the weekly debrief per user per week, and PR insights per user per exercise.
+
+The key is stored only in this browser's `localStorage` (key `ll_anthropic_api_key`) and is sent only to `api.anthropic.com`. It is shared by every profile in that browser and is not removed on log out; use **Clear key** to remove it. If no key is set, the AI features show a message asking you to add one, and a rejected key or API error is shown in place of the result. The rest of the app works without a key.
 
 ## Data storage
 
-Everything is saved in the browser's `localStorage` under keys prefixed with `ll_`, scoped per user: workouts, templates, custom exercises, unit preference, progress photos (as base64 JPEG), and cached AI output. Nothing is sent to a server except the prompts sent to the Anthropic API.
+Everything is saved in the browser's `localStorage` under keys prefixed with `ll_`, scoped per user: workouts, templates, custom exercises, unit preference, progress photos (as base64 JPEG), and cached AI output. The Anthropic API key, if you add one, is stored once per browser rather than per user. Nothing is sent to a server except the prompts (and your key) sent to the Anthropic API.
 
 ## Accounts
 
-The start screen offers Google sign-in through Google Identity Services. The app decodes the ID token in the browser and uses it only to choose which local data profile to load. The token is not verified and nothing is synced. Each Google account gets its own profile on that device. A few email addresses are mapped in `app.js` to the original seeded profiles (Ham, Bassi, Jana), which load sample workout history the first time they are used.
+The start screen offers Google sign-in through Google Identity Services. The app decodes the ID token in the browser and uses it only to choose which local data profile to load. The token is not verified and nothing is synced. Each Google account gets its own profile on that device. `LEGACY_PROFILE_CLAIMS` in `app.js` can optionally map Google account emails to the original seeded profiles (Ham, Bassi, Jana), which load sample workout history the first time they are used. It is empty in this repo, so by default every account gets its own new profile.
 
 The "Continue local demo" button only appears when `GOOGLE_CLIENT_ID` in `app.js` is empty. With the client ID committed in the repo, users must sign in with Google.
 
@@ -65,7 +67,7 @@ Google sign-in only works from origins listed for the OAuth client ID. To run it
 
 ## Known limitations
 
-- AI features need an authenticated path to the Anthropic API that the code doesn't provide (see above). Calling the API directly from a browser would also expose any key placed in client code.
+- The API key sits in plain text in localStorage, so anyone with access to this browser, or any script running on the page, can read it. Use a key you can revoke, and clear it on shared devices.
 - Data lives only in one browser on one device. There is no sync, no backup, and no export. Clearing site data deletes it.
 - localStorage is limited to about 5 MB, and progress photos stored as base64 can fill it quickly.
 - Google sign-in only selects a profile. It does not secure the data, and anyone using the same browser can read localStorage.
