@@ -48,7 +48,18 @@ Everything is saved in the browser's `localStorage` under keys prefixed with `ll
 
 ### Exporting your data
 
-Open the Account modal and press **Download my data**. That downloads `liftlog-export-<profile>-<YYYY-MM-DD>.json` with the signed-in profile's stored keys, including their full values: workouts, templates, custom exercises, unit preference, split and split library, UI/onboarding flags, progress photos (with the base64 image data, so the file can be large), and cached AI debriefs and PR insights. The file looks like `{ app, exportedAt, profile, data: { "<localStorage key>": value, ... } }`. It never includes browser-wide keys: the Anthropic API key, the Google sign-in session, or the model setting. Export only covers the signed-in profile; to export another profile, sign in as that account. There is no import yet.
+Open the Account modal and press **Download my data**. That downloads `liftlog-export-<profile>-<YYYY-MM-DD>.json` with the signed-in profile's stored keys, including their full values: workouts, templates, custom exercises, unit preference, split and split library, UI/onboarding flags, progress photos (with the base64 image data, so the file can be large), and cached AI debriefs and PR insights. The file looks like `{ app, exportedAt, profile, data: { "<localStorage key>": value, ... } }`. It never includes browser-wide keys: the Anthropic API key, the Google sign-in session, or the model setting. Export only covers the signed-in profile; to export another profile, sign in as that account.
+
+### Importing your data
+
+Open the Account modal and press **Import data**, then choose a file made by **Download my data**. The app checks that the file is valid JSON with `app: "LiftLog"`, a `profile` name and a `data` object, then asks you to confirm. The confirmation shows the profile name and export date from the file. If you confirm, the signed-in profile's existing data is cleared and replaced with the file's data, and the app reloads so the imported workouts, templates, custom exercises, splits, PRs and photos show up straight away.
+
+- Data always goes into the profile you're signed in to. Keys are renamed from the file's profile to yours, so you can restore a backup on another device or move data between accounts.
+- Only the per-profile keys that export writes are imported (workouts, templates, custom exercises, unit, split, split library, UI/onboarding flags, photos, cached AI debriefs and PR insights). Anything else in the file is skipped, including any API key, sign-in session or model setting, even if someone added one by hand.
+- Import is refused while a workout is being logged or edited. Finish or discard it first.
+- A file that isn't JSON, isn't a LiftLog export, has workouts/templates/photos/custom exercises in the wrong format, or has no profile data is rejected with a message, and nothing changes.
+- If the browser runs out of storage partway through (large photo sets can do this), the previous data is put back and an error is shown.
+- Import replaces data rather than merging it, and can't be undone. Download your current data first if you might want it back.
 
 ## Accounts
 
@@ -76,7 +87,7 @@ Google sign-in only works from origins listed for the OAuth client ID. To run it
 ## Known limitations
 
 - The API key sits in plain text in localStorage, so anyone with access to this browser, or any script running on the page, can read it. Use a key you can revoke, and clear it on shared devices.
-- Data lives only in one browser on one device. There is no sync or automatic backup. You can download a JSON export (see above), but it can't be imported back yet. Clearing site data deletes everything.
+- Data lives only in one browser on one device. There is no sync or automatic backup. You can download a JSON export and import it again later (see above), but that is manual. Import replaces the profile's data instead of merging it. Clearing site data deletes everything that hasn't been exported.
 - localStorage is limited to about 5 MB, and progress photos stored as base64 can fill it quickly.
 - Google sign-in only selects a profile. It does not secure the data, and anyone using the same browser can read localStorage.
 - Templates are saved without their set data. Targets are rebuilt from your last session when you start a template.
